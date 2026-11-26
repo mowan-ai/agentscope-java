@@ -23,6 +23,7 @@ package io.agentscope.core.interruption;
  *   <li>{@link #USER}: Interruption triggered by user request</li>
  *   <li>{@link #TOOL}: Interruption triggered by tool execution logic</li>
  *   <li>{@link #SYSTEM}: Interruption triggered by system (timeout, resource limit, etc.)</li>
+ *   <li>{@link #FOLLOW_UP}: Yield the current execution to a follow-up message</li>
  * </ul>
  */
 public enum InterruptSource {
@@ -33,5 +34,8 @@ public enum InterruptSource {
     TOOL,
 
     /** Interruption initiated by system (timeout, resource limit, etc.). */
-    SYSTEM
+    SYSTEM,
+
+    /** 当前执行因新的用户消息接续而让出，不代表用户主动停止。 */
+    FOLLOW_UP
 }

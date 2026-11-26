@@ -422,7 +422,9 @@ class ToolConfirmationCoordinatorTest {
     void replacementTurnLeaseCannotReleaseOldTicketAndMayReuseToolUseId() {
         ManagedExecutionScope oldScope =
                 new ManagedExecutionScope("tenant-a", "task-a", "attempt-a", 3, "turn-a");
-        when(controlPlaneClient.managedExecutionScope("session-a")).thenReturn(oldScope);
+        var currentScope = new AtomicReference<>(oldScope);
+        when(controlPlaneClient.managedExecutionScope("session-a"))
+                .thenAnswer(invocation -> currentScope.get());
         CompletableFuture<Boolean> oldWaiting =
                 requestManaged("shared-tool", "web_search", Map.of("query", "old"), "instance-a");
         CoordinationStore.HitlTicket oldTicket = ticket.get();
@@ -448,9 +450,8 @@ class ToolConfirmationCoordinatorTest {
 
         coordinator.cancelSession("session-a", "new_turn_admitted");
         assertThat(oldWaiting.join()).isFalse();
-        when(controlPlaneClient.managedExecutionScope("session-a"))
-                .thenReturn(
-                        new ManagedExecutionScope("tenant-a", "task-a", "attempt-b", 4, "turn-b"));
+        // 后台上传线程仍可能访问同一个 mock；通过原子状态切换，避免并发重设 mock。
+        currentScope.set(new ManagedExecutionScope("tenant-a", "task-a", "attempt-b", 4, "turn-b"));
         CompletableFuture<Boolean> newWaiting =
                 requestManaged("shared-tool", "web_search", Map.of("query", "new"), "instance-b");
 

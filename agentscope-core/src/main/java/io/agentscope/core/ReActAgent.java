@@ -961,7 +961,12 @@ public class ReActAgent extends AgentBase implements AutoCloseable {
      * associated user message.
      */
     public void interrupt(String userId, String sessionId, Msg msg) {
-        interruptRunning(slotKey(userId, sessionId), InterruptSource.USER, msg);
+        interrupt(userId, sessionId, InterruptSource.USER, msg);
+    }
+
+    /** 按用户、会话和明确来源中断当前执行，区分消息接续与用户停止。 */
+    public void interrupt(String userId, String sessionId, InterruptSource source, Msg msg) {
+        interruptRunning(slotKey(userId, sessionId), source, msg);
     }
 
     /**
@@ -2510,13 +2515,31 @@ public class ReActAgent extends AgentBase implements AutoCloseable {
                             error -> {
                                 Msg msg = context.buildFinalMessage();
                                 if (msg != null) {
+                                    if (interruption.getSource() == InterruptSource.FOLLOW_UP) {
+                                        // 接续时不保存未生成完的正文和思考；工具块仍用于补齐调用结果。
+                                        msg =
+                                                msg.withContent(
+                                                        msg.getContent().stream()
+                                                                .filter(
+                                                                        block ->
+                                                                                !(block
+                                                                                                instanceof
+                                                                                                TextBlock)
+                                                                                        && !(block
+                                                                                                instanceof
+                                                                                                ThinkingBlock))
+                                                                .toList());
+                                    }
                                     boolean discard =
                                             interruption.getSource() == InterruptSource.SYSTEM
                                                     && shutdownManager
                                                                     .getConfig()
                                                                     .partialReasoningPolicy()
                                                             == PartialReasoningPolicy.DISCARD;
-                                    if (!discard) {
+                                    if (!discard
+                                            && (interruption.getSource()
+                                                            != InterruptSource.FOLLOW_UP
+                                                    || !msg.getContent().isEmpty())) {
                                         state.contextMutable().add(msg);
                                     }
                                 }
@@ -4352,6 +4375,15 @@ public class ReActAgent extends AgentBase implements AutoCloseable {
                     // The tool_use written during reasoning would otherwise be persisted with no
                     // matching tool result, leaving the AgentState inconsistent for the next run.
                     scope.synthesizeErrorResultsForPendingToolCalls();
+                    if (source == InterruptSource.FOLLOW_UP) {
+                        // 新消息接续只结束旧执行；用户输入和工具结果照常保存，终态不作为助手回答进入历史。
+                        Msg interrupted =
+                                AssistantMessage.builder()
+                                        .name(getName())
+                                        .generateReason(GenerateReason.INTERRUPTED)
+                                        .build();
+                        return saveStateToSession(scope).thenReturn(interrupted);
+                    }
                     String recoveryText = "我注意到你刚刚中断了当前操作。接下来需要我做什么？";
                     Msg recoveryMsg =
                             AssistantMessage.builder()

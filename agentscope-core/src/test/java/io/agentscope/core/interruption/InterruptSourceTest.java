@@ -82,11 +82,14 @@ class InterruptSourceTest {
         InterruptSource[] values = InterruptSource.values();
 
         assertNotNull(values, "Values array should not be null");
-        assertEquals(3, values.length, "Should have exactly 3 enum values");
+        assertEquals(4, values.length, "Should have exactly 4 enum values");
 
         // Verify all expected values are present
         InterruptSource[] expected = {
-            InterruptSource.USER, InterruptSource.TOOL, InterruptSource.SYSTEM
+            InterruptSource.USER,
+            InterruptSource.TOOL,
+            InterruptSource.SYSTEM,
+            InterruptSource.FOLLOW_UP
         };
         assertArrayEquals(expected, values, "Values should match expected order");
     }
