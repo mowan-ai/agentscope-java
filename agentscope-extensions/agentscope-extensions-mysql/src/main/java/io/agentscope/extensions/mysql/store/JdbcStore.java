@@ -246,6 +246,56 @@ public class JdbcStore implements BaseStore {
     }
 
     @Override
+    public boolean contains(List<String> namespace, String key) {
+        validateKey(key);
+        String sql =
+                "SELECT 1 FROM " + tableName + " WHERE namespace_path = ? AND item_key = ? LIMIT 1";
+        try (Connection c = dataSource.getConnection();
+                PreparedStatement ps = c.prepareStatement(sql)) {
+            ps.setString(1, namespacePath(namespace));
+            ps.setString(2, key);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next();
+            }
+        } catch (SQLException e) {
+            LOG.error("检查远程文件是否存在失败", e);
+            throw new IllegalStateException("JdbcStore contains failed", e);
+        }
+    }
+
+    @Override
+    public boolean hasKeyPrefix(List<String> namespace, String prefix) {
+        validateKey(prefix);
+        // LIKE can be case-insensitive depending on the database collation. Compare the
+        // projected keys in Java to preserve RemoteFilesystem's literal prefix semantics.
+        String sql =
+                "SELECT item_key FROM "
+                        + tableName
+                        + " WHERE namespace_path LIKE ? ESCAPE '!'"
+                        + " AND (item_key LIKE ? ESCAPE '!' OR item_key LIKE ? ESCAPE '!')";
+        String legacyPrefix = prefix.startsWith("/") ? prefix.substring(1) : prefix;
+        try (Connection c = dataSource.getConnection();
+                PreparedStatement ps = c.prepareStatement(sql)) {
+            ps.setString(1, likePrefixPattern(namespace));
+            ps.setString(2, escapeLikeLiteral(prefix) + "%");
+            ps.setString(3, escapeLikeLiteral(legacyPrefix) + "%");
+            ps.setFetchSize(100);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    String key = rs.getString(1);
+                    if ((key.startsWith("/") ? key : "/" + key).startsWith(prefix)) {
+                        return true;
+                    }
+                }
+                return false;
+            }
+        } catch (SQLException e) {
+            LOG.error("检查远程目录前缀是否存在失败", e);
+            throw new IllegalStateException("JdbcStore key prefix query failed", e);
+        }
+    }
+
+    @Override
     public void delete(List<String> namespace, String key) {
         validateKey(key);
         String nsPath = namespacePath(namespace);
@@ -313,6 +363,18 @@ public class JdbcStore implements BaseStore {
         }
         sb.append('%');
         return sb.toString();
+    }
+
+    private String escapeLikeLiteral(String value) {
+        char esc = dialect.getLikeEscapeChar();
+        StringBuilder result = new StringBuilder();
+        for (char ch : value.toCharArray()) {
+            if (ch == esc || ch == '%' || ch == '_') {
+                result.append(esc);
+            }
+            result.append(ch);
+        }
+        return result.toString();
     }
 
     private static void validateKey(String key) {

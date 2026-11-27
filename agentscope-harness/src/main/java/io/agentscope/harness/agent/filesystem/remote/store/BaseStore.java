@@ -86,6 +86,35 @@ public interface BaseStore {
      */
     List<StoreItem> search(List<String> namespace, int limit, int offset);
 
+    /** Checks an exact item without requiring backends to decode its value. */
+    default boolean contains(List<String> namespace, String key) {
+        return get(namespace, key) != null;
+    }
+
+    /**
+     * Checks whether any item in the namespace search scope has the literal key prefix.
+     * Backends can override this to query keys without fetching file bodies.
+     * A key without its leading slash is also considered, matching RemoteFilesystem's
+     * legacy-key normalization during namespace searches.
+     */
+    default boolean hasKeyPrefix(List<String> namespace, String prefix) {
+        int offset = 0;
+        int pageSize = 100;
+        while (true) {
+            List<StoreItem> page = search(namespace, pageSize, offset);
+            for (StoreItem item : page) {
+                String key = item.key();
+                if (key != null && (key.startsWith("/") ? key : "/" + key).startsWith(prefix)) {
+                    return true;
+                }
+            }
+            if (page.size() < pageSize) {
+                return false;
+            }
+            offset += pageSize;
+        }
+    }
+
     /**
      * Delete an item by namespace and key.
      *

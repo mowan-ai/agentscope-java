@@ -578,17 +578,11 @@ public class RemoteFilesystem implements AbstractFilesystem {
         }
 
         List<String> ns = getNamespace(runtimeContext);
-        if (store.get(ns, normalized) != null) {
+        if (store.contains(ns, normalized)) {
             return true;
         }
-        // Also check if any child exists (directory-like)
-        List<StoreItem> items = searchAllItems(runtimeContext);
-        for (StoreItem item : items) {
-            if (item.key().startsWith(normalized + "/")) {
-                return true;
-            }
-        }
-        return false;
+        // Check directory-like paths without materializing historical file contents.
+        return store.hasKeyPrefix(ns, normalized + "/");
     }
 
     // Also update index on delete/move so entries don't linger
