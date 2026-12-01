@@ -714,7 +714,8 @@ public abstract class AgentBase implements Agent {
      * {@code call()}. Hooks may append non-SYSTEM messages to the tail. Injecting
      * {@link MsgRole#SYSTEM} messages via {@code setInputMessages} is forbidden and
      * detected at the end of this method — use {@link PreCallEvent#setSystemMessage} or
-     * {@link PreCallEvent#appendSystemContent} instead.
+     * {@link PreCallEvent#appendSystemContent} instead. Explicit synthetic SYSTEM call arguments
+     * are allowed for application-owned internal notifications.
      *
      * <p>After hooks run the system message is handed off via
      * {@link #consumeSystemMsgAfterPreCall(Msg, Object)}, and only the tail (messages beyond the
@@ -731,6 +732,20 @@ public abstract class AgentBase implements Agent {
             snapshot = agentState.getContext();
         }
         final int snapshotSize = snapshot.size();
+        List<Msg> explicitSystemNotices =
+                callArgs == null
+                        ? List.of()
+                        : callArgs.stream()
+                                .filter(
+                                        msg ->
+                                                msg != null
+                                                        && msg.getRole() == MsgRole.SYSTEM
+                                                        && Boolean.TRUE.equals(
+                                                                msg.getMetadata()
+                                                                        .get(
+                                                                                Msg
+                                                                                        .METADATA_SYNTHETIC)))
+                                .toList();
 
         // Build full input for hooks: snapshot + callArgs
         List<Msg> fullInput = new ArrayList<>(snapshot);
@@ -768,7 +783,10 @@ public abstract class AgentBase implements Agent {
                     // pass SYSTEM messages as call arguments.
                     if (AgentBase.this instanceof io.agentscope.core.ReActAgent) {
                         for (Msg msg : tail) {
-                            if (msg != null && msg.getRole() == MsgRole.SYSTEM) {
+                            if (msg != null
+                                    && msg.getRole() == MsgRole.SYSTEM
+                                    && explicitSystemNotices.stream()
+                                            .noneMatch(original -> original == msg)) {
                                 throw new IllegalStateException(
                                         "Hooks must not inject SYSTEM messages into"
                                                 + " PreCallEvent.inputMessages. Use"

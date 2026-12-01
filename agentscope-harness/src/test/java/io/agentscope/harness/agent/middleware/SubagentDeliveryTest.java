@@ -24,16 +24,20 @@ import io.agentscope.core.agent.Agent;
 import io.agentscope.core.agent.RuntimeContext;
 import io.agentscope.core.agent.test.MockModel;
 import io.agentscope.core.event.AgentEvent;
+import io.agentscope.core.message.AssistantMessage;
 import io.agentscope.core.message.Msg;
 import io.agentscope.core.message.MsgRole;
 import io.agentscope.core.middleware.ReasoningInput;
 import io.agentscope.core.tool.Toolkit;
+import io.agentscope.harness.agent.bus.WorkspaceMessageBus;
+import io.agentscope.harness.agent.filesystem.local.LocalFilesystem;
 import io.agentscope.harness.agent.subagent.SubagentFactory;
 import io.agentscope.harness.agent.subagent.task.BackgroundTask;
 import io.agentscope.harness.agent.subagent.task.TaskDelivery;
 import io.agentscope.harness.agent.subagent.task.TaskRepository;
 import io.agentscope.harness.agent.subagent.task.TaskRunSpec;
 import io.agentscope.harness.agent.subagent.task.TaskStatus;
+import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -47,10 +51,12 @@ import reactor.core.publisher.Flux;
 
 /**
  * Phase B-3 — push delivery: SubagentsMiddleware injects newly-terminal tasks as a single
- * {@code <system-reminder>} USER message, writes it into AgentState, marks delivered after
+ * {@code <system-reminder>} SYSTEM message, writes it into AgentState, marks delivered after
  * downstream completion, never re-delivers, falls back gracefully for non-ReActAgent.
  */
 class SubagentDeliveryTest {
+
+    @org.junit.jupiter.api.io.TempDir Path tempDir;
 
     // ---- helpers ----------------------------------------------------------------------------
 
@@ -185,7 +191,7 @@ class SubagentDeliveryTest {
         Msg msg =
                 SubagentsMiddleware.buildDeliveryReminder(
                         List.of(delivery("t1", TaskStatus.COMPLETED, "r", null)));
-        assertEquals(MsgRole.USER, msg.getRole());
+        assertEquals(MsgRole.SYSTEM, msg.getRole());
         assertEquals("system", msg.getName());
         assertNotNull(msg.getMetadata());
         assertEquals(Boolean.TRUE, msg.getMetadata().get(Msg.METADATA_SYNTHETIC));
@@ -193,6 +199,64 @@ class SubagentDeliveryTest {
     }
 
     // ---- onReasoning integration -------------------------------------------------------------
+
+    @Test
+    void inboxAndPendingDeliveryExposeEachTaskResultOnlyOnce() {
+        ReActAgent agent = newReActAgent();
+        RuntimeContext context =
+                RuntimeContext.builder()
+                        .sessionId("session-1")
+                        .agentState(agent.getAgentState())
+                        .build();
+        Msg assistant = new AssistantMessage("任务已提交");
+        agent.getAgentState().contextMutable().add(assistant);
+        StubRepo repo = new StubRepo();
+        repo.queue.add(delivery("task-1", TaskStatus.COMPLETED, "题集已保存", null));
+        SubagentsMiddleware tasks =
+                new SubagentsMiddleware(
+                        List.of(dummyEntry()),
+                        repo,
+                        (io.agentscope.harness.agent.workspace.WorkspaceManager) null);
+        tasks.onAgent(
+                        agent,
+                        context,
+                        new io.agentscope.core.middleware.AgentInput(List.of()),
+                        in -> Flux.empty())
+                .blockLast();
+        var bus = new WorkspaceMessageBus(new LocalFilesystem(tempDir, true, 10), "/bus");
+        bus.inboxPush(
+                        "session-1",
+                        java.util.Map.of("id", "h1", "source", "subagent_task", "hint", "题集已保存"))
+                .block();
+        AtomicReference<ReasoningInput> forwarded = new AtomicReference<>();
+
+        new InboxMiddleware(bus)
+                .onReasoning(
+                        agent,
+                        context,
+                        new ReasoningInput(List.of(assistant), List.of(), null),
+                        inbox ->
+                                tasks.onReasoning(
+                                        agent,
+                                        context,
+                                        inbox,
+                                        next -> {
+                                            forwarded.set(next);
+                                            return Flux.empty();
+                                        }))
+                .blockLast();
+
+        assertEquals(
+                1,
+                forwarded.get().messages().stream()
+                        .filter(m -> textOf(m).contains("题集已保存"))
+                        .count());
+        assertEquals(
+                MsgRole.SYSTEM,
+                forwarded.get().messages().get(forwarded.get().messages().size() - 1).getRole());
+        assertEquals(assistant, agent.getAgentState().getContext().get(0));
+        assertEquals(List.of("task-1"), repo.markCalls);
+    }
 
     @Test
     void onReasoning_writesDeliveryToAgentStateAndMarksAfterCompletion() {
@@ -221,7 +285,7 @@ class SubagentDeliveryTest {
         List<Msg> ctx = agent.getAgentState().contextMutable();
         assertEquals(1, ctx.size());
         Msg delivered = ctx.get(0);
-        assertEquals(MsgRole.USER, delivered.getRole());
+        assertEquals(MsgRole.SYSTEM, delivered.getRole());
         assertTrue(textOf(delivered).contains("hello"));
 
         // The same reminder was also injected into the per-round messages forwarded downstream

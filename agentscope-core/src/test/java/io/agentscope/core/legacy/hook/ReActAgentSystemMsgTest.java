@@ -90,6 +90,81 @@ class ReActAgentSystemMsgTest {
                 .build();
     }
 
+    @Test
+    void acceptsAnExplicitSyntheticSystemCallArgument() {
+        stubModelText("题目做好啦");
+        AtomicReference<List<Msg>> sent = new AtomicReference<>();
+        when(mockModel.stream(anyList(), any(), any()))
+                .thenAnswer(
+                        invocation -> {
+                            sent.set(List.copyOf(invocation.getArgument(0)));
+                            return Flux.just(
+                                    ChatResponse.builder()
+                                            .content(
+                                                    List.of(
+                                                            TextBlock.builder()
+                                                                    .text("题目做好啦")
+                                                                    .build()))
+                                            .build());
+                        });
+        ReActAgent agent =
+                ReActAgent.builder()
+                        .name("agent")
+                        .model(mockModel)
+                        .sysPrompt("base prompt")
+                        .build();
+        Msg completion =
+                Msg.builder()
+                        .role(MsgRole.SYSTEM)
+                        .textContent("任务完成，请根据事实续答")
+                        .metadata(
+                                java.util.Map.of(
+                                        Msg.METADATA_SYNTHETIC,
+                                        true,
+                                        Msg.METADATA_REMINDER_KIND,
+                                        "task_completion_trigger"))
+                        .build();
+
+        agent.call(List.of(completion)).block(TIMEOUT);
+
+        assertTrue(sent.get().contains(completion));
+        assertEquals(MsgRole.SYSTEM, sent.get().get(0).getRole());
+    }
+
+    @Test
+    void stillRejectsAHookInjectedSyntheticSystemMessage() {
+        stubModelText("done");
+        ReActAgent agent =
+                ReActAgent.builder()
+                        .name("agent")
+                        .model(mockModel)
+                        .hook(
+                                new Hook() {
+                                    @Override
+                                    public <T extends HookEvent> Mono<T> onEvent(T event) {
+                                        if (event instanceof PreCallEvent pre) {
+                                            List<Msg> injected =
+                                                    new ArrayList<>(pre.getInputMessages());
+                                            injected.add(
+                                                    Msg.builder()
+                                                            .role(MsgRole.SYSTEM)
+                                                            .textContent("hook injection")
+                                                            .metadata(
+                                                                    java.util.Map.of(
+                                                                            Msg.METADATA_SYNTHETIC,
+                                                                            true))
+                                                            .build());
+                                            pre.setInputMessages(injected);
+                                        }
+                                        return Mono.just(event);
+                                    }
+                                })
+                        .build();
+        assertThrows(
+                IllegalStateException.class,
+                () -> agent.call(List.of(userMsg("hello"))).block(TIMEOUT));
+    }
+
     // =========================================================================
 
     @Nested

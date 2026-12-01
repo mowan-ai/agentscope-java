@@ -32,6 +32,7 @@ import io.agentscope.harness.agent.bus.WorkspaceMessageBus;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import reactor.core.publisher.Flux;
@@ -97,11 +98,9 @@ class InboxMiddlewareTest {
         List<Msg> context = agentState.getContext();
         assertEquals(1, context.size());
         Msg hintMsg = context.get(0);
-        assertEquals(MsgRole.ASSISTANT, hintMsg.getRole());
-        List<HintBlock> hints = hintMsg.getContentBlocks(HintBlock.class);
-        assertEquals(2, hints.size());
-        assertEquals("Background result A", hints.get(0).getHint());
-        assertEquals("Background result B", hints.get(1).getHint());
+        assertEquals(MsgRole.SYSTEM, hintMsg.getRole());
+        assertTrue(hintMsg.getTextContent().contains("Background result A"));
+        assertTrue(hintMsg.getTextContent().contains("Background result B"));
     }
 
     @Test
@@ -159,7 +158,7 @@ class InboxMiddlewareTest {
     }
 
     @Test
-    void injectAppendsToExistingAssistantMessage() {
+    void injectKeepsExistingAssistantAndAddsSeparateSystemMessage() {
         List<HintBlock> existingHints = new ArrayList<>();
         existingHints.add(new HintBlock("existing-1", "existing hint"));
         Msg existingMsg =
@@ -177,11 +176,85 @@ class InboxMiddlewareTest {
         middleware.onReasoning(stubAgent(), ctx, input, next -> Flux.empty()).collectList().block();
 
         List<Msg> context = agentState.getContext();
-        assertEquals(1, context.size());
-        List<HintBlock> allHints = context.get(0).getContentBlocks(HintBlock.class);
-        assertEquals(2, allHints.size());
-        assertEquals("existing hint", allHints.get(0).getHint());
-        assertEquals("new hint", allHints.get(1).getHint());
+        assertEquals(2, context.size());
+        assertEquals(existingMsg, context.get(0));
+        assertEquals(MsgRole.ASSISTANT, context.get(0).getRole());
+        assertEquals(1, context.get(0).getContentBlocks(HintBlock.class).size());
+        assertEquals(MsgRole.SYSTEM, context.get(1).getRole());
+        assertTrue(context.get(1).getTextContent().contains("new hint"));
+    }
+
+    @Test
+    void systemNoticeIsVisibleInTheCurrentReasoningInput() {
+        bus.inboxPush("session-1", Map.of("id", "h1", "hint", "notice", "source", "system"))
+                .block();
+        AtomicReference<ReasoningInput> forwarded = new AtomicReference<>();
+        middleware
+                .onReasoning(
+                        stubAgent(),
+                        ctx,
+                        new ReasoningInput(List.of(), List.of(), null),
+                        next -> {
+                            forwarded.set(next);
+                            return Flux.empty();
+                        })
+                .blockLast();
+
+        assertEquals(1, forwarded.get().messages().size());
+        assertEquals(MsgRole.SYSTEM, forwarded.get().messages().get(0).getRole());
+        assertEquals(
+                Boolean.TRUE,
+                forwarded.get().messages().get(0).getMetadata().get(Msg.METADATA_SYNTHETIC));
+    }
+
+    @Test
+    void subagentCompletionEmitsEventWithoutDuplicatingPendingDeliveryInModelHistory() {
+        ctx.put(SubagentsMiddleware.PENDING_DELIVERY_ENABLED, stubAgent().getAgentId());
+        bus.inboxPush(
+                        "session-1",
+                        Map.of("id", "task-hint", "hint", "task result", "source", "subagent_task"))
+                .block();
+        AtomicReference<ReasoningInput> forwarded = new AtomicReference<>();
+        List<AgentEvent> events =
+                middleware
+                        .onReasoning(
+                                stubAgent(),
+                                ctx,
+                                new ReasoningInput(List.of(), List.of(), null),
+                                next -> {
+                                    forwarded.set(next);
+                                    return Flux.empty();
+                                })
+                        .collectList()
+                        .block();
+
+        assertEquals(1, events.size());
+        assertTrue(events.get(0) instanceof HintBlockEvent);
+        assertTrue(agentState.getContext().isEmpty());
+        assertTrue(forwarded.get().messages().isEmpty());
+    }
+
+    @Test
+    void subagentWithoutPendingDeliveryKeepsItsResultAsSystemData() {
+        ctx.put(SubagentsMiddleware.PENDING_DELIVERY_ENABLED, "parent-agent-id");
+        bus.inboxPush(
+                        "session-1",
+                        Map.of("id", "task-hint", "hint", "task result", "source", "subagent_task"))
+                .block();
+        AtomicReference<ReasoningInput> forwarded = new AtomicReference<>();
+        middleware
+                .onReasoning(
+                        stubAgent(),
+                        ctx,
+                        new ReasoningInput(List.of(), List.of(), null),
+                        next -> {
+                            forwarded.set(next);
+                            return Flux.empty();
+                        })
+                .blockLast();
+
+        assertEquals(MsgRole.SYSTEM, forwarded.get().messages().get(0).getRole());
+        assertTrue(forwarded.get().messages().get(0).getTextContent().contains("task result"));
     }
 
     private static io.agentscope.core.agent.Agent stubAgent() {
